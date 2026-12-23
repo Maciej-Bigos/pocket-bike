@@ -9,21 +9,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.pocketbike.ui.garage.GarageScreen
 import com.example.pocketbike.ui.theme.BackgroundDark
 import com.example.pocketbike.ui.theme.OffWhite
-import com.example.pocketbike.ui.theme.PrimaryRed
 
 object Routes {
     const val GARAGE = "garage"
@@ -51,7 +47,16 @@ fun AppNavigation() {
             .background(BackgroundDark)
     ) {
         composable(Routes.GARAGE) {
-            GaragePlaceholderScreen()
+            GarageScreen(
+                onBikeClick = { bikeId ->
+                    if (bikeId.isNotBlank()) {
+                        navController.navigate(Routes.bikeDetails(bikeId))
+                    }
+                },
+                onAddBikeClick = {
+                    navController.navigate(Routes.ADD_BIKE)
+                }
+            )
         }
 
         composable(Routes.ADD_BIKE) {
@@ -85,31 +90,6 @@ fun AppNavigation() {
         ) {
             ScreenPlaceholder(title = "DODAJ FAKTURĘ")
         }
-    }
-}
-
-@Composable
-private fun GaragePlaceholderScreen() {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BackgroundDark)
-            .statusBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 20.dp)
-    ) {
-        Text(
-            text = buildAnnotatedString {
-                withStyle(SpanStyle(color = OffWhite)) {
-                    append("GARAŻ")
-                }
-                withStyle(SpanStyle(color = PrimaryRed)) {
-                    append(".")
-                }
-            },
-            fontSize = 36.sp,
-            fontWeight = FontWeight.Black,
-            fontStyle = FontStyle.Italic
-        )
     }
 }
 
