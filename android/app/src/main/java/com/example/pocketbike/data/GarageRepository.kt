@@ -5,12 +5,16 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.storage.storage
+import io.ktor.http.ContentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+
+class PhotoUploadException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 data class BikeWithPhoto(
     val bike: Bike,
@@ -68,5 +72,68 @@ class GarageRepository(
                 BikeWithPhoto(bike = bike, photoUrl = signedUrl)
             }
         }.awaitAll()
+    }
+
+    suspend fun uploadBikePhoto(jpegBytes: ByteArray): String {
+        ensureAnonymousSession()
+        val userId = client.auth.currentUserOrNull()?.id
+            ?: throw PhotoUploadException("Brak aktywnej sesji użytkownika. Spróbuj ponownie.")
+
+        val photoPath = "$userId/${UUID.randomUUID()}.jpg"
+        try {
+            client.storage
+                .from(SupabaseModule.BUCKET_BIKE_PHOTOS)
+                .upload(path = photoPath, data = jpegBytes) {
+                    contentType = ContentType.Image.JPEG
+                    upsert = false
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw PhotoUploadException("Nie udało się przesłać zdjęcia roweru.", e)
+        }
+        return photoPath
+    }
+
+    suspend fun addBike(
+        bikeInsert: BikeInsert,
+        compressedPhotoBytes: ByteArray? = null
+    ) {
+        ensureAnonymousSession()
+
+        val uploadedPhotoPath = if (compressedPhotoBytes != null) {
+            uploadBikePhoto(compressedPhotoBytes)
+        } else {
+            null
+        }
+
+        val payload = bikeInsert.copy(photoPath = uploadedPhotoPath)
+        try {
+            client.postgrest
+                .from(SupabaseModule.TABLE_BIKES)
+                .insert(payload)
+        } catch (e: CancellationException) {
+            if (uploadedPhotoPath != null) {
+                deleteBikePhotoBestEffort(uploadedPhotoPath)
+            }
+            throw e
+        } catch (e: Exception) {
+            if (uploadedPhotoPath != null) {
+                deleteBikePhotoBestEffort(uploadedPhotoPath)
+            }
+            throw e
+        }
+    }
+
+    private suspend fun deleteBikePhotoBestEffort(photoPath: String) {
+        try {
+            client.storage
+                .from(SupabaseModule.BUCKET_BIKE_PHOTOS)
+                .delete(photoPath)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cleanup of orphaned photo
+        }
     }
 }

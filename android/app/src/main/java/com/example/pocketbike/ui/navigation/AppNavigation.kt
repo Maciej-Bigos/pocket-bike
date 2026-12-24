@@ -8,18 +8,26 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.pocketbike.ui.addbike.AddBikeScreen
 import com.example.pocketbike.ui.garage.GarageScreen
+import com.example.pocketbike.ui.garage.GarageViewModel
 import com.example.pocketbike.ui.theme.BackgroundDark
 import com.example.pocketbike.ui.theme.OffWhite
+
+private const val KEY_REFRESH_GARAGE = "refresh_garage"
 
 object Routes {
     const val GARAGE = "garage"
@@ -46,7 +54,19 @@ fun AppNavigation() {
             .fillMaxSize()
             .background(BackgroundDark)
     ) {
-        composable(Routes.GARAGE) {
+        composable(Routes.GARAGE) { backStackEntry ->
+            val garageViewModel: GarageViewModel = viewModel(backStackEntry)
+            val shouldRefresh by backStackEntry.savedStateHandle
+                .getStateFlow(KEY_REFRESH_GARAGE, false)
+                .collectAsState()
+
+            LaunchedEffect(shouldRefresh) {
+                if (shouldRefresh) {
+                    backStackEntry.savedStateHandle[KEY_REFRESH_GARAGE] = false
+                    garageViewModel.loadGarage()
+                }
+            }
+
             GarageScreen(
                 onBikeClick = { bikeId ->
                     if (bikeId.isNotBlank()) {
@@ -55,12 +75,23 @@ fun AppNavigation() {
                 },
                 onAddBikeClick = {
                     navController.navigate(Routes.ADD_BIKE)
-                }
+                },
+                viewModel = garageViewModel
             )
         }
 
         composable(Routes.ADD_BIKE) {
-            ScreenPlaceholder(title = "DODAJ ROWER")
+            AddBikeScreen(
+                onBackClick = {
+                    navController.popBackStack()
+                },
+                onBikeAdded = {
+                    navController.previousBackStackEntry
+                        ?.savedStateHandle
+                        ?.set(KEY_REFRESH_GARAGE, true)
+                    navController.popBackStack()
+                }
+            )
         }
 
         composable(
