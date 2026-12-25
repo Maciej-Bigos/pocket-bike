@@ -22,12 +22,17 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.pocketbike.ui.addbike.AddBikeScreen
+import com.example.pocketbike.ui.addrepair.AddRepairScreen
+import com.example.pocketbike.ui.addrepair.AddRepairViewModel
+import com.example.pocketbike.ui.bikedetails.BikeDetailsScreen
+import com.example.pocketbike.ui.bikedetails.BikeDetailsViewModel
 import com.example.pocketbike.ui.garage.GarageScreen
 import com.example.pocketbike.ui.garage.GarageViewModel
 import com.example.pocketbike.ui.theme.BackgroundDark
 import com.example.pocketbike.ui.theme.OffWhite
 
 private const val KEY_REFRESH_GARAGE = "refresh_garage"
+private const val KEY_REFRESH_REPAIRS = "refresh_repairs"
 
 object Routes {
     const val GARAGE = "garage"
@@ -97,15 +102,69 @@ fun AppNavigation() {
         composable(
             route = Routes.BIKE_DETAILS,
             arguments = listOf(navArgument("bikeId") { type = NavType.StringType })
-        ) {
-            ScreenPlaceholder(title = "SZCZEGÓŁY ROWERU")
+        ) { backStackEntry ->
+            val bikeId = backStackEntry.arguments?.getString("bikeId").orEmpty()
+            val detailsViewModel: BikeDetailsViewModel = viewModel(
+                viewModelStoreOwner = backStackEntry,
+                factory = BikeDetailsViewModel.factory(bikeId)
+            )
+            val shouldRefreshRepairs by backStackEntry.savedStateHandle
+                .getStateFlow(KEY_REFRESH_REPAIRS, false)
+                .collectAsState()
+
+            LaunchedEffect(shouldRefreshRepairs) {
+                if (shouldRefreshRepairs) {
+                    backStackEntry.savedStateHandle[KEY_REFRESH_REPAIRS] = false
+                    detailsViewModel.loadRepairs()
+                }
+            }
+
+            BikeDetailsScreen(
+                onBackClick = {
+                    navController.popBackStack()
+                },
+                onInvoicesClick = {
+                    if (bikeId.isNotBlank()) {
+                        navController.navigate(Routes.invoices(bikeId))
+                    }
+                },
+                onAddRepairClick = {
+                    if (bikeId.isNotBlank()) {
+                        navController.navigate(Routes.addRepair(bikeId))
+                    }
+                },
+                onBikeDeleted = {
+                    navController.previousBackStackEntry
+                        ?.savedStateHandle
+                        ?.set(KEY_REFRESH_GARAGE, true)
+                    navController.popBackStack()
+                },
+                viewModel = detailsViewModel
+            )
         }
 
         composable(
             route = Routes.ADD_REPAIR,
             arguments = listOf(navArgument("bikeId") { type = NavType.StringType })
-        ) {
-            ScreenPlaceholder(title = "DODAJ NAPRAWĘ")
+        ) { backStackEntry ->
+            val bikeId = backStackEntry.arguments?.getString("bikeId").orEmpty()
+            val addRepairViewModel: AddRepairViewModel = viewModel(
+                viewModelStoreOwner = backStackEntry,
+                factory = AddRepairViewModel.factory(bikeId)
+            )
+
+            AddRepairScreen(
+                onBackClick = {
+                    navController.popBackStack()
+                },
+                onRepairAdded = {
+                    navController.previousBackStackEntry
+                        ?.savedStateHandle
+                        ?.set(KEY_REFRESH_REPAIRS, true)
+                    navController.popBackStack()
+                },
+                viewModel = addRepairViewModel
+            )
         }
 
         composable(
