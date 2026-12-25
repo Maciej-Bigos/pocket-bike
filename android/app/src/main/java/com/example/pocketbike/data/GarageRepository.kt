@@ -74,6 +74,92 @@ class GarageRepository(
         }.awaitAll()
     }
 
+    suspend fun getBikeWithPhoto(bikeId: String): BikeWithPhoto? {
+        ensureAnonymousSession()
+        val bike = client.postgrest
+            .from(SupabaseModule.TABLE_BIKES)
+            .select {
+                filter {
+                    eq("id", bikeId)
+                }
+            }
+            .decodeSingleOrNull<Bike>() ?: return null
+
+        val signedUrl = bike.photoPath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { createSignedPhotoUrl(it) }
+
+        return BikeWithPhoto(bike = bike, photoUrl = signedUrl)
+    }
+
+    suspend fun getRepairs(bikeId: String): List<Repair> {
+        ensureAnonymousSession()
+        return client.postgrest
+            .from(SupabaseModule.TABLE_REPAIRS)
+            .select {
+                filter {
+                    eq("bike_id", bikeId)
+                }
+                order(column = "repair_date", order = Order.DESCENDING)
+                order(column = "created_at", order = Order.DESCENDING)
+            }
+            .decodeList<Repair>()
+    }
+
+    suspend fun addRepair(repairInsert: RepairInsert) {
+        ensureAnonymousSession()
+        client.postgrest
+            .from(SupabaseModule.TABLE_REPAIRS)
+            .insert(repairInsert)
+    }
+
+    suspend fun deleteRepair(repairId: String) {
+        ensureAnonymousSession()
+        client.postgrest
+            .from(SupabaseModule.TABLE_REPAIRS)
+            .delete {
+                filter {
+                    eq("id", repairId)
+                }
+            }
+    }
+
+    suspend fun deleteBike(bike: Bike) {
+        ensureAnonymousSession()
+
+        val invoicePdfPaths = client.postgrest
+            .from(SupabaseModule.TABLE_INVOICES)
+            .select {
+                filter {
+                    eq("bike_id", bike.id)
+                }
+            }
+            .decodeList<Invoice>()
+            .map { it.pdfPath }
+            .filter { it.isNotBlank() }
+
+        if (invoicePdfPaths.isNotEmpty()) {
+            client.storage
+                .from(SupabaseModule.BUCKET_INVOICES_PDF)
+                .delete(invoicePdfPaths)
+        }
+
+        val photoPath = bike.photoPath?.takeIf { it.isNotBlank() }
+        if (photoPath != null) {
+            client.storage
+                .from(SupabaseModule.BUCKET_BIKE_PHOTOS)
+                .delete(photoPath)
+        }
+
+        client.postgrest
+            .from(SupabaseModule.TABLE_BIKES)
+            .delete {
+                filter {
+                    eq("id", bike.id)
+                }
+            }
+    }
+
     suspend fun uploadBikePhoto(jpegBytes: ByteArray): String {
         ensureAnonymousSession()
         val userId = client.auth.currentUserOrNull()?.id
