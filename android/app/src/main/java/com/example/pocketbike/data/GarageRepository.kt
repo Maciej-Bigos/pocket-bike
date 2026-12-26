@@ -13,8 +13,11 @@ import kotlinx.coroutines.coroutineScope
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 
 class PhotoUploadException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+class PdfUploadException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 data class BikeWithPhoto(
     val bike: Bike,
@@ -74,22 +77,111 @@ class GarageRepository(
         }.awaitAll()
     }
 
-    suspend fun getBikeWithPhoto(bikeId: String): BikeWithPhoto? {
+    suspend fun getBike(bikeId: String): Bike? {
         ensureAnonymousSession()
-        val bike = client.postgrest
+        return client.postgrest
             .from(SupabaseModule.TABLE_BIKES)
             .select {
                 filter {
                     eq("id", bikeId)
                 }
             }
-            .decodeSingleOrNull<Bike>() ?: return null
+            .decodeSingleOrNull<Bike>()
+    }
+
+    suspend fun getBikeWithPhoto(bikeId: String): BikeWithPhoto? {
+        val bike = getBike(bikeId) ?: return null
 
         val signedUrl = bike.photoPath
             ?.takeIf { it.isNotBlank() }
             ?.let { createSignedPhotoUrl(it) }
 
         return BikeWithPhoto(bike = bike, photoUrl = signedUrl)
+    }
+
+    suspend fun getInvoices(bikeId: String): List<Invoice> {
+        ensureAnonymousSession()
+        return client.postgrest
+            .from(SupabaseModule.TABLE_INVOICES)
+            .select {
+                filter {
+                    eq("bike_id", bikeId)
+                }
+                order(column = "issue_date", order = Order.DESCENDING)
+                order(column = "created_at", order = Order.DESCENDING)
+            }
+            .decodeList<Invoice>()
+    }
+
+    suspend fun createSignedInvoiceUrl(
+        pdfPath: String,
+        expiresIn: Duration = 15.minutes
+    ): String {
+        ensureAnonymousSession()
+        require(pdfPath.isNotBlank()) { "Brak ścieżki pliku PDF." }
+        return client.storage
+            .from(SupabaseModule.BUCKET_INVOICES_PDF)
+            .createSignedUrl(path = pdfPath, expiresIn = expiresIn)
+    }
+
+    suspend fun uploadInvoicePdf(pdfBytes: ByteArray): String {
+        ensureAnonymousSession()
+        val userId = client.auth.currentUserOrNull()?.id
+            ?: throw PdfUploadException("Brak aktywnej sesji użytkownika. Spróbuj ponownie.")
+
+        val pdfPath = "$userId/${UUID.randomUUID()}.pdf"
+        try {
+            client.storage
+                .from(SupabaseModule.BUCKET_INVOICES_PDF)
+                .upload(path = pdfPath, data = pdfBytes) {
+                    contentType = ContentType.Application.Pdf
+                    upsert = false
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw PdfUploadException("Nie udało się przesłać pliku PDF faktury.", e)
+        }
+        return pdfPath
+    }
+
+    suspend fun addInvoice(
+        invoiceInsert: InvoiceInsert,
+        pdfBytes: ByteArray
+    ) {
+        ensureAnonymousSession()
+        val uploadedPdfPath = uploadInvoicePdf(pdfBytes)
+        val payload = invoiceInsert.copy(pdfPath = uploadedPdfPath)
+        try {
+            client.postgrest
+                .from(SupabaseModule.TABLE_INVOICES)
+                .insert(payload)
+        } catch (e: CancellationException) {
+            deleteInvoicePdfBestEffort(uploadedPdfPath)
+            throw e
+        } catch (e: Exception) {
+            deleteInvoicePdfBestEffort(uploadedPdfPath)
+            throw e
+        }
+    }
+
+    suspend fun deleteInvoice(invoice: Invoice) {
+        ensureAnonymousSession()
+
+        val pdfPath = invoice.pdfPath.takeIf { it.isNotBlank() }
+        if (pdfPath != null) {
+            client.storage
+                .from(SupabaseModule.BUCKET_INVOICES_PDF)
+                .delete(pdfPath)
+        }
+
+        client.postgrest
+            .from(SupabaseModule.TABLE_INVOICES)
+            .delete {
+                filter {
+                    eq("id", invoice.id)
+                }
+            }
     }
 
     suspend fun getRepairs(bikeId: String): List<Repair> {
@@ -220,6 +312,18 @@ class GarageRepository(
             throw e
         } catch (_: Exception) {
             // Best-effort cleanup of orphaned photo
+        }
+    }
+
+    private suspend fun deleteInvoicePdfBestEffort(pdfPath: String) {
+        try {
+            client.storage
+                .from(SupabaseModule.BUCKET_INVOICES_PDF)
+                .delete(pdfPath)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort cleanup of orphaned PDF
         }
     }
 }
