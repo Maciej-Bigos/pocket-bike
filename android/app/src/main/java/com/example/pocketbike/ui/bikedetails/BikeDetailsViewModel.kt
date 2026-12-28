@@ -1,12 +1,16 @@
 package com.example.pocketbike.ui.bikedetails
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.pocketbike.BuildConfig
+import com.example.pocketbike.data.BikePdfExportResult
+import com.example.pocketbike.data.BikePdfExporter
 import com.example.pocketbike.data.BikeWithPhoto
 import com.example.pocketbike.data.GarageRepository
+import com.example.pocketbike.data.PdfExportException
 import com.example.pocketbike.data.Repair
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,14 +36,17 @@ data class BikeDetailsUiState(
     val bikeState: BikeLoadState = BikeLoadState.Loading,
     val repairsState: RepairsLoadState = RepairsLoadState.Loading,
     val isDeletingBike: Boolean = false,
+    val isExportingPdf: Boolean = false,
     val deletingRepairId: String? = null,
     val isBikeDeleted: Boolean = false,
+    val pendingPdfExport: BikePdfExportResult? = null,
     val snackbarMessage: String? = null
 )
 
 class BikeDetailsViewModel(
     private val bikeId: String,
-    private val repository: GarageRepository = GarageRepository()
+    private val repository: GarageRepository = GarageRepository(),
+    private val pdfExporter: BikePdfExporter = BikePdfExporter(repository)
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(BikeDetailsUiState())
@@ -127,7 +134,10 @@ class BikeDetailsViewModel(
     }
 
     fun deleteRepair(repair: Repair) {
-        if (_uiState.value.deletingRepairId != null || _uiState.value.isDeletingBike) return
+        if (_uiState.value.deletingRepairId != null ||
+            _uiState.value.isDeletingBike ||
+            _uiState.value.isExportingPdf
+        ) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(deletingRepairId = repair.id) }
@@ -162,7 +172,7 @@ class BikeDetailsViewModel(
     fun deleteBike() {
         val currentBike = (_uiState.value.bikeState as? BikeLoadState.Success)?.bikeWithPhoto?.bike
             ?: return
-        if (_uiState.value.isDeletingBike) return
+        if (_uiState.value.isDeletingBike || _uiState.value.isExportingPdf) return
 
         viewModelScope.launch {
             _uiState.update { it.copy(isDeletingBike = true) }
@@ -186,6 +196,65 @@ class BikeDetailsViewModel(
                 }
             }
         }
+    }
+
+    fun exportServiceBookPdf(context: Context) {
+        if (BuildConfig.SUPABASE_URL.isBlank() || BuildConfig.SUPABASE_ANON_KEY.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "Brak konfiguracji Supabase. Uzupełnij SUPABASE_URL i SUPABASE_ANON_KEY w local.properties."
+                )
+            }
+            return
+        }
+
+        val currentBike = (_uiState.value.bikeState as? BikeLoadState.Success)?.bikeWithPhoto?.bike
+            ?: return
+        if (_uiState.value.isExportingPdf || _uiState.value.isDeletingBike) return
+
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExportingPdf = true) }
+            try {
+                val result = pdfExporter.export(
+                    context = appContext,
+                    bike = currentBike
+                )
+                _uiState.update {
+                    it.copy(
+                        isExportingPdf = false,
+                        pendingPdfExport = result
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PdfExportException) {
+                Log.e(TAG, "Failed to export service book PDF for bike ${currentBike.id}", e)
+                _uiState.update {
+                    it.copy(
+                        isExportingPdf = false,
+                        snackbarMessage = e.message
+                            ?: "Nie udało się wygenerować książki serwisowej PDF."
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Unexpected error exporting PDF for bike ${currentBike.id}", e)
+                _uiState.update {
+                    it.copy(
+                        isExportingPdf = false,
+                        snackbarMessage = "Nie udało się wygenerować książki serwisowej PDF. Sprawdź połączenie i spróbuj ponownie."
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissPendingPdfExport() {
+        _uiState.update { it.copy(pendingPdfExport = null) }
+    }
+
+    fun showMessage(message: String) {
+        _uiState.update { it.copy(snackbarMessage = message) }
     }
 
     fun onSnackbarShown() {

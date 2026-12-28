@@ -1,0 +1,6 @@
+# Skopiuj ten plik jako android/local.properties i uzupełnij dane projektu Supabase.
+# Pole sdk.dir jest automatycznie generowane przez Android Studio.
+# Nie commituj pliku android/local.properties do repozytorium.
+
+SUPABASE_URL=
+SUPABASE_ANON_KEY=

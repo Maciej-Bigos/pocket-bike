@@ -64,6 +64,28 @@ class GarageRepository(
         }
     }
 
+    suspend fun downloadBikePhoto(photoPath: String): ByteArray? {
+        if (photoPath.isBlank()) return null
+        ensureAnonymousSession()
+        return try {
+            client.storage
+                .from(SupabaseModule.BUCKET_BIKE_PHOTOS)
+                .downloadAuthenticated(photoPath)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun downloadInvoicePdf(pdfPath: String): ByteArray {
+        ensureAnonymousSession()
+        require(pdfPath.isNotBlank()) { "Brak ścieżki pliku PDF." }
+        return client.storage
+            .from(SupabaseModule.BUCKET_INVOICES_PDF)
+            .downloadAuthenticated(pdfPath)
+    }
+
     suspend fun getBikesWithPhotos(): List<BikeWithPhoto> = coroutineScope {
         ensureAnonymousSession()
         val bikes = getBikes()

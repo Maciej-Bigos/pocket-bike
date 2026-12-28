@@ -1,5 +1,10 @@
 package com.example.pocketbike.ui.bikedetails
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -21,8 +26,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,7 +52,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +60,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.pocketbike.R
 import com.example.pocketbike.data.Bike
+import com.example.pocketbike.data.BikePdfExportResult
 import com.example.pocketbike.data.BikeWithPhoto
 import com.example.pocketbike.data.Repair
 import com.example.pocketbike.ui.common.DateFormatting
@@ -78,7 +86,6 @@ import com.example.pocketbike.ui.theme.SurfaceBorder
 import com.example.pocketbike.ui.theme.SurfaceDark
 import com.example.pocketbike.ui.theme.TextMuted
 import com.example.pocketbike.ui.theme.TextSecondaryLight
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,13 +97,15 @@ fun BikeDetailsScreen(
     viewModel: BikeDetailsViewModel
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val coroutineScope = rememberCoroutineScope()
 
     var showSpecsSheet by remember { mutableStateOf(false) }
     var showDeleteBikeDialog by remember { mutableStateOf(false) }
     var selectedRepairForDetails by remember { mutableStateOf<Repair?>(null) }
     var repairPendingDeletion by remember { mutableStateOf<Repair?>(null) }
+
+    val isBlockingOperation = uiState.isDeletingBike || uiState.isExportingPdf
 
     LaunchedEffect(uiState.isBikeDeleted) {
         if (uiState.isBikeDeleted) {
@@ -107,13 +116,14 @@ fun BikeDetailsScreen(
     LaunchedEffect(uiState.snackbarMessage) {
         val message = uiState.snackbarMessage
         if (message != null) {
+            snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(message)
             viewModel.onSnackbarShown()
         }
     }
 
-    BackHandler(enabled = uiState.isDeletingBike) {
-        // Prevent navigating away while bike deletion is running
+    BackHandler(enabled = isBlockingOperation) {
+        // Prevent navigating away while bike deletion or PDF export is running
     }
 
     val currentBike = (uiState.bikeState as? BikeLoadState.Success)?.bikeWithPhoto?.bike
@@ -249,6 +259,31 @@ fun BikeDetailsScreen(
         )
     }
 
+    val pendingPdfExport = uiState.pendingPdfExport
+    if (pendingPdfExport != null) {
+        PdfExportPrivacyDialog(
+            exportResult = pendingPdfExport,
+            onDismiss = { viewModel.dismissPendingPdfExport() },
+            onOpenClick = {
+                viewModel.dismissPendingPdfExport()
+                openExportedPdf(
+                    context = context,
+                    fileUri = pendingPdfExport.fileUri,
+                    onError = { message -> viewModel.showMessage(message) }
+                )
+            },
+            onShareClick = {
+                viewModel.dismissPendingPdfExport()
+                shareExportedPdf(
+                    context = context,
+                    fileUri = pendingPdfExport.fileUri,
+                    bikeName = currentBike?.customName,
+                    onError = { message -> viewModel.showMessage(message) }
+                )
+            }
+        )
+    }
+
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = BackgroundDark,
@@ -280,8 +315,8 @@ fun BikeDetailsScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 BikeDetailsTopBar(
-                    canDelete = currentBike != null && !uiState.isDeletingBike,
-                    isDeletingBike = uiState.isDeletingBike,
+                    canDelete = currentBike != null && !isBlockingOperation,
+                    isBusy = isBlockingOperation,
                     onBackClick = onBackClick,
                     onDeleteBikeClick = { showDeleteBikeDialog = true }
                 )
@@ -317,14 +352,10 @@ fun BikeDetailsScreen(
                             bikeWithPhoto = bikeState.bikeWithPhoto,
                             repairsState = uiState.repairsState,
                             deletingRepairId = uiState.deletingRepairId,
-                            isDeletingBike = uiState.isDeletingBike,
+                            isBusy = isBlockingOperation,
+                            isExportingPdf = uiState.isExportingPdf,
                             onSpecsClick = { showSpecsSheet = true },
-                            onPdfClick = {
-                                coroutineScope.launch {
-                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                    snackbarHostState.showSnackbar("Eksport PDF będzie dostępny w Etapie 6")
-                                }
-                            },
+                            onPdfClick = { viewModel.exportServiceBookPdf(context) },
                             onInvoicesClick = onInvoicesClick,
                             onRetryRepairs = { viewModel.loadRepairs() },
                             onRepairClick = { repair -> selectedRepairForDetails = repair },
@@ -336,7 +367,7 @@ fun BikeDetailsScreen(
                 }
             }
 
-            if (uiState.isDeletingBike) {
+            if (uiState.isDeletingBike || uiState.isExportingPdf) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -349,14 +380,19 @@ fun BikeDetailsScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         CircularProgressIndicator(
-                            color = PrimaryRed,
+                            color = if (uiState.isExportingPdf) AccentYellow else PrimaryRed,
                             strokeWidth = 3.dp
                         )
                         Text(
-                            text = "Usuwanie roweru...",
+                            text = if (uiState.isExportingPdf) {
+                                "Generowanie książki serwisowej PDF..."
+                            } else {
+                                "Usuwanie roweru..."
+                            },
                             color = OffWhite,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
@@ -368,7 +404,7 @@ fun BikeDetailsScreen(
 @Composable
 private fun BikeDetailsTopBar(
     canDelete: Boolean,
-    isDeletingBike: Boolean,
+    isBusy: Boolean,
     onBackClick: () -> Unit,
     onDeleteBikeClick: () -> Unit
 ) {
@@ -380,7 +416,7 @@ private fun BikeDetailsTopBar(
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = !isDeletingBike, onClick = onBackClick)
+                .clickable(enabled = !isBusy, onClick = onBackClick)
                 .padding(vertical = 4.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -425,7 +461,8 @@ private fun BikeDetailsContent(
     bikeWithPhoto: BikeWithPhoto,
     repairsState: RepairsLoadState,
     deletingRepairId: String?,
-    isDeletingBike: Boolean,
+    isBusy: Boolean,
+    isExportingPdf: Boolean,
     onSpecsClick: () -> Unit,
     onPdfClick: () -> Unit,
     onInvoicesClick: () -> Unit,
@@ -472,17 +509,25 @@ private fun BikeDetailsContent(
                     modifier = Modifier
                         .size(58.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable(enabled = !isDeletingBike, onClick = onPdfClick),
+                        .clickable(enabled = !isBusy, onClick = onPdfClick),
                     shape = RoundedCornerShape(16.dp),
                     color = AccentYellow
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_pdf),
-                            contentDescription = "Eksportuj książkę serwisową PDF",
-                            tint = OnAccentYellow,
-                            modifier = Modifier.size(26.dp)
-                        )
+                        if (isExportingPdf) {
+                            CircularProgressIndicator(
+                                color = OnAccentYellow,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_pdf),
+                                contentDescription = "Eksportuj książkę serwisową PDF",
+                                tint = OnAccentYellow,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                     }
                 }
 
@@ -491,7 +536,7 @@ private fun BikeDetailsContent(
                         .weight(1f)
                         .height(58.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .clickable(enabled = !isDeletingBike, onClick = onInvoicesClick),
+                        .clickable(enabled = !isBusy, onClick = onInvoicesClick),
                     shape = RoundedCornerShape(16.dp),
                     color = OffWhite
                 ) {
@@ -664,7 +709,7 @@ private fun BikeDetailsContent(
         item(key = "add_repair_button") {
             Spacer(modifier = Modifier.height(6.dp))
             AddRepairButton(
-                enabled = !isDeletingBike,
+                enabled = !isBusy,
                 onClick = onAddRepairClick
             )
         }
@@ -1182,6 +1227,158 @@ private fun ChevronRightIcon(
             strokeWidth = strokeWidth,
             cap = StrokeCap.Round
         )
+    }
+}
+
+@Composable
+private fun PdfExportPrivacyDialog(
+    exportResult: BikePdfExportResult,
+    onDismiss: () -> Unit,
+    onOpenClick: () -> Unit,
+    onShareClick: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceDark,
+        titleContentColor = OffWhite,
+        textContentColor = TextSecondaryLight,
+        title = {
+            Text(
+                text = "Książka serwisowa PDF gotowa",
+                fontWeight = FontWeight.SemiBold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Uwaga: wyeksportowany plik PDF zawiera dane roweru oraz załączone faktury z danymi osobowymi. Przed udostępnieniem sprawdź odbiorcę pliku.",
+                    color = OffWhite,
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp
+                )
+
+                val summaryText = when {
+                    exportResult.totalInvoicesCount == 0 ->
+                        "Dokument zawiera dane techniczne i historię napraw (brak zapisanych faktur)."
+
+                    exportResult.includedInvoicesCount == exportResult.totalInvoicesCount ->
+                        "Dołączono wszystkie faktury PDF (${exportResult.includedInvoicesCount})."
+
+                    else ->
+                        "Dołączono ${exportResult.includedInvoicesCount} z ${exportResult.totalInvoicesCount} faktur PDF."
+                }
+                Text(
+                    text = summaryText,
+                    color = TextMuted,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+
+                if (exportResult.skippedInvoices.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = RedContainerDark,
+                        border = BorderStroke(1.dp, PrimaryRed.copy(alpha = 0.6f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "Pominięte faktury (${exportResult.skippedInvoices.size}):",
+                                color = RedIconTint,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            exportResult.skippedInvoices.forEach { skipped ->
+                                Text(
+                                    text = "• ${skipped.invoice.title}: ${skipped.reason}",
+                                    color = OffWhite,
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(
+                    text = "Zamknij",
+                    color = TextSecondaryLight
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onOpenClick) {
+                    Text(
+                        text = "Otwórz",
+                        color = OffWhite,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                TextButton(onClick = onShareClick) {
+                    Text(
+                        text = "Udostępnij",
+                        color = AccentYellow,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    )
+}
+
+private fun openExportedPdf(
+    context: Context,
+    fileUri: Uri,
+    onError: (String) -> Unit
+) {
+    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(fileUri, "application/pdf")
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(viewIntent)
+    } catch (_: ActivityNotFoundException) {
+        onError("Brak aplikacji do otwierania plików PDF na tym urządzeniu.")
+    } catch (_: Exception) {
+        onError("Nie udało się otworzyć wyeksportowanego pliku PDF.")
+    }
+}
+
+private fun shareExportedPdf(
+    context: Context,
+    fileUri: Uri,
+    bikeName: String?,
+    onError: (String) -> Unit
+) {
+    val subject = bikeName?.takeIf { it.isNotBlank() }?.let {
+        "Książka serwisowa roweru — $it"
+    } ?: "Książka serwisowa roweru"
+
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, fileUri)
+        putExtra(Intent.EXTRA_SUBJECT, subject)
+        clipData = ClipData.newRawUri(subject, fileUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(shareIntent, "Udostępnij książkę serwisową PDF")
+    try {
+        context.startActivity(chooser)
+    } catch (_: ActivityNotFoundException) {
+        onError("Brak aplikacji umożliwiających udostępnienie pliku PDF.")
+    } catch (_: Exception) {
+        onError("Nie udało się otworzyć arkusza udostępniania.")
     }
 }
 
